@@ -1,7 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
+import type { Account } from "../mimecast/accounts.js";
+import { MimecastApiError, MimecastRateLimitError } from "../mimecast/client.js";
 import { defined, legacyCall, legacyList } from "../mimecast/lists.js";
-import { defineChangeTool, defineReadTool, legacyTime, listResult, pagingArgs, ROUTES, text, timeArg } from "./common.js";
+import { daysAgo, defineChangeTool, defineReadTool, legacyTime, listResult, pagingArgs, ROUTES, text, timeArg } from "./common.js";
 
 const REJECT_REASONS = [
   "MESSAGE CONTAINS UNDESIRABLE CONTENT",
@@ -27,6 +29,54 @@ const fields = (...all: (object | undefined)[]) => all.filter(f => f !== undefin
 
 function requireBoth(a: unknown, b: unknown, names: string): void {
   if ((a === undefined) !== (b === undefined)) throw new Error(`Pass ${names} together.`);
+}
+
+// ---- The other held mail list ----
+
+/** Marks page tokens that belong to the other list. */
+const OTHER_LIST = "hold-list:";
+/** Search fields the other list has too, under its own names. */
+const OTHER_LIST_FIELDS: Record<string, string> = { all: "all", from: "sender", to: "recipient", subject: "subject", senderIP: "senderIP" };
+
+interface HeldQuery {
+  search_field?: string;
+  search?: string;
+  start?: string;
+  end?: string;
+  page_size: number;
+  page_token?: string;
+}
+
+/**
+ * Held mail from get-hold-message-list, for when find-held-messages has a server error. It has no
+ * filters. Items get the field names of find-held-messages.
+ */
+async function otherHeldList(account: Account, a: HeldQuery) {
+  const data = {
+    admin: true,
+    searchBy: a.search_field && field(OTHER_LIST_FIELDS[a.search_field], a.search),
+    // Its default period isn't documented, so ask for the month the main list covers. Whole days,
+    // so that the next page asks for the same period.
+    start: legacyTime(a.start ?? `${daysAgo(31).slice(0, 10)}T00:00:00Z`),
+    end: legacyTime(a.end)
+  };
+  const paging = { page_size: a.page_size, page_token: a.page_token?.slice(OTHER_LIST.length) };
+  const page = await legacyList(account, "/api/gateway/get-hold-message-list", data, undefined, paging);
+  const items = (page.items as Record<string, unknown>[]).map(
+    ({ from, fromHeader, to, reason, dateReceived, hasAttachments, ...rest }) => ({
+      ...rest,
+      fromEnv: from,
+      fromHdr: fromHeader,
+      to: to === undefined || Array.isArray(to) ? to : [to],
+      heldReason: reason,
+      received: dateReceived,
+      attachments: hasAttachments
+    })
+  );
+  return {
+    note: "Mimecast's main held mail search had a server error, so this comes from its other held mail list.",
+    ...listResult("messages", { ...page, items, nextPageToken: page.nextPageToken && OTHER_LIST + page.nextPageToken })
+  };
 }
 
 export function registerMessageTools(server: McpServer): void {
@@ -108,6 +158,12 @@ export function registerMessageTools(server: McpServer): void {
     },
     async (account, a) => {
       requireBoth(a.search_field, a.search, "search_field and search");
+      const filtered = a.held_group !== undefined || a.route !== undefined || a.has_attachments !== undefined;
+      const otherListFits = !filtered && (!a.search_field || a.search_field in OTHER_LIST_FIELDS);
+      if (a.page_token?.startsWith(OTHER_LIST)) {
+        if (!otherListFits) throw new Error("Keep the other arguments the same when using page_token.");
+        return otherHeldList(account, a);
+      }
       const data = {
         // Without this, Mimecast returns only the API user's own mail
         admin: true,
@@ -116,7 +172,22 @@ export function registerMessageTools(server: McpServer): void {
         start: legacyTime(a.start),
         end: legacyTime(a.end)
       };
-      return listResult("messages", await legacyList(account, "/api/gateway/find-held-messages", data, "heldEmails", a));
+      try {
+        return listResult("messages", await legacyList(account, "/api/gateway/find-held-messages", data, "heldEmails", a));
+      } catch (error) {
+        if (!(error instanceof MimecastApiError) || error.status < 500) throw error;
+        // Page tokens only work on the list they came from
+        if (a.page_token) throw error;
+        if (!otherListFits) {
+          throw new Error(
+            `${error.message} Try again without held_group, route, has_attachments, or a search in heldReason or policyInfo: Mimecast's other held mail list can then be used.`
+          );
+        }
+        return await otherHeldList(account, a).catch((other: Error) => {
+          if (other instanceof MimecastRateLimitError) throw other;
+          throw new Error(`${error.message} Its other held mail list failed too: ${other.message}`);
+        });
+      }
     }
   );
 
