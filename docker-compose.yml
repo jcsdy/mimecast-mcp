@@ -1,0 +1,38 @@
+services:
+  mimecast-mcp:
+    container_name: mimecast-mcp
+    image: ghcr.io/jcsdy/mimecast-mcp:latest
+    restart: unless-stopped
+    ports:
+      # Use "127.0.0.1:8080:8080" if only cloudflared on this host should reach it
+      - 8080:8080
+    environment:
+      # --- Mimecast API (required, unless every customer is in the customers file below) ---
+      MIMECAST_CLIENT_ID: ${MIMECAST_CLIENT_ID:-}
+      MIMECAST_CLIENT_SECRET: ${MIMECAST_CLIENT_SECRET:-}
+      MIMECAST_REGION: ${MIMECAST_REGION:-global}
+      # --- Inbound auth (at least one) ---
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:-}
+      # --- Optional ---
+      READ_ONLY: ${READ_ONLY:-true}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # --- Only for customers with an API key of their own (uncomment both parts) ---
+      # MIMECAST_CUSTOMERS_FILE: /config/customers.json
+    # volumes:
+    #   - ./customers.json:/config/customers.json:ro
+
+  # Optional Cloudflare Tunnel. Start with: docker compose --profile tunnel up -d
+  # Point the tunnel's public hostname at http://mimecast-mcp:8080
+  cloudflared:
+    container_name: mimecast-mcp-cloudflared
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - mimecast-mcp
