@@ -573,6 +573,7 @@ Built with the MCP TypeScript SDK v2 (`@modelcontextprotocol/server`), Express, 
 | A tool fails with 403 for one customer | The customer doesn't have that Mimecast product, or you don't have access to their account. |
 | "Stopped: asked Mimecast for…" | Mimecast answered for a different account, so the server refused to go on. With a customers file, check that the key and account code belong together. Otherwise, open an issue. |
 | A log or held list looks empty | Many Mimecast logs cover only today by default. Ask for a date range. |
+| "Mimecast had a server error (HTTP 500)" | The failure is on Mimecast's side. Try a shorter date range or a smaller page size. If it keeps happening, give Mimecast support the request ID from the message. For held emails, the server tries Mimecast's other held mail list by itself; the API credential's role may need **Account > Dashboard > Read** for it. |
 | Write tools are missing | `READ_ONLY` defaults to `true`. Set `READ_ONLY=false` and restart. |
 | HTTP 429 | See [Rate Limits](#rate-limits). |
 | Claude's sign-in fails with a redirect URI error | Add both Claude callback URLs to **Allowed redirect URIs** in the Access application's Managed OAuth settings. |

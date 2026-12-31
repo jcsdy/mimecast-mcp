@@ -181,6 +181,26 @@ try {
   assert.equal(cut.data.returned, cut.data.messages.length);
   assert.equal(cut.data.nextPageToken, undefined, "the next page would skip what was cut");
   assert.equal(last().body.data[0].admin, true);
+
+  // ---- held mail: a server error falls back to the other list, unless a filter would be lost ----
+  fail.findHeld = true;
+  const held = await data("mimecast_list_held_messages", { ...contoso, search_field: "from", search: "a@example.com", start: "2026-01-02" });
+  assert.match(held.note, /other held mail list/);
+  assert.deepEqual(held.messages, [
+    { id: "h-1", fromEnv: { emailAddress: "a@example.com" }, to: [{ emailAddress: "b@contoso.com" }], heldReason: "Spam", attachments: false }
+  ]);
+  assert.equal(last().account, "C1A1");
+  assert.deepEqual(last().body.data, [{ admin: true, searchBy: { fieldName: "sender", value: "a@example.com" }, start: "2026-01-02T00:00:00+0000" }]);
+  await refused("mimecast_list_held_messages", { ...contoso, route: "inbound" }, /internal_server_error_1.*without held_group/);
+  await refused("mimecast_list_held_messages", { ...contoso, page_token: "next-2" }, /HTTP 500/);
+  assert.equal(last().path, "/api/gateway/find-held-messages");
+  fail.findHeld = false;
+  await data("mimecast_list_held_messages", { ...contoso, page_token: held.nextPageToken });
+  assert.deepEqual([last().path, last().body.meta.pagination.pageToken], ["/api/gateway/get-hold-message-list", "o2"]);
+  assert.match(last().body.data[0].start, /T00:00:00\+0000$/);
+  await refused("mimecast_list_held_messages", { ...contoso, route: "inbound", page_token: held.nextPageToken }, /arguments the same/);
+
+  // ---- newer paging ----
   const siem = { ...contoso, type: "process" };
   assert.equal((await data("mimecast_list_siem_events", siem)).nextPageToken, "more");
   assert.equal((await data("mimecast_list_siem_events", { ...siem, page_token: "more" })).nextPageToken, undefined);
